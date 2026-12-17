@@ -1,9 +1,12 @@
 package me.bmax.apatch.ui.page.patch
 
 import android.app.Activity.RESULT_OK
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.provider.DocumentsContract
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -231,12 +234,7 @@ fun PatchScreen(
                             } else {
                                 stringResource(R.string.patch_select_kpimg)
                             },
-                            onClick = {
-                                val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                                    type = "*/*"
-                                }
-                                kpimgPicker.launch(intent)
-                            },
+                            onClick = { launchAnyFilePicker(kpimgPicker) },
                             enabled = !uiState.isRunning && !uiState.isPatching,
                             modifier = Modifier.fillMaxWidth(),
                             colors = if (uiState.kpimgSelected) {
@@ -331,12 +329,7 @@ fun PatchScreen(
                                 } else {
                                     stringResource(R.string.patch_select_boot)
                                 },
-                                onClick = {
-                                    val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                                        type = "*/*"
-                                    }
-                                    bootPicker.launch(intent)
-                                },
+                                onClick = { launchAnyFilePicker(bootPicker) },
                                 enabled = !uiState.isRunning && !uiState.isPatching,
                                 modifier = Modifier.fillMaxWidth(),
                                 colors = if (uiState.bootSelected) {
@@ -520,12 +513,7 @@ fun PatchScreen(
                             }
                             TextButton(
                                 text = stringResource(R.string.patch_embed_kpm),
-                                onClick = {
-                                    val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                                        type = "*/*"
-                                    }
-                                    kpmPicker.launch(intent)
-                                },
+                                onClick = { launchAnyFilePicker(kpmPicker) },
                                 enabled = !uiState.isRunning && !uiState.isPatching,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -611,5 +599,33 @@ fun PatchScreen(
                 }
             }
         }
+    }
+}
+
+/**
+ * Launches the system SAF document picker rooted at Internal Storage > Download so files without
+ * an extension (such as `kpimg` or `kpimg-android`) remain visible and selectable.
+ */
+private fun launchAnyFilePicker(launcher: ActivityResultLauncher<Intent>) {
+    val openDocIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = "*/*"
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        putExtra(
+            DocumentsContract.EXTRA_INITIAL_URI,
+            DocumentsContract.buildDocumentUri(
+                "com.android.externalstorage.documents",
+                "primary:Download"
+            )
+        )
+    }
+    try {
+        launcher.launch(openDocIntent)
+    } catch (_: ActivityNotFoundException) {
+        val fallbackIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        launcher.launch(fallbackIntent)
     }
 }
