@@ -6,8 +6,6 @@ on:
     branches: [ "main" ]
     paths:
       - '.github/workflows/build.yml'
-      - 'app/**'
-      - 'apd/**'
       - 'build.gradle.kts'
       - 'gradle/libs.versions.toml'
       - 'version.properties'
@@ -16,7 +14,6 @@ on:
     paths:
       - '.github/workflows/build.yml'
       - 'app/**'
-      - 'apd/**'
       - 'build.gradle.kts'
       - 'gradle/libs.versions.toml'
       - 'version.properties'
@@ -57,19 +54,6 @@ jobs:
         with:
           packages: ''
 
-      - name: Install toolchain
-        run: |
-          rustup default stable
-          rustup update stable
-          cargo install cargo-ndk
-          rustup target install aarch64-linux-android
-
-      - name: Cache Rust
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: apd
-          cache-targets: false
-
       - name: Build with Gradle
         run: |
           echo 'org.gradle.parallel=true' >> gradle.properties
@@ -80,101 +64,30 @@ jobs:
           ./gradlew clean assembleDebug assembleRelease
           echo "BUILD_TOOL_VERSION=$(ls /usr/local/lib/android/sdk/build-tools/ | tail -n 1)" >> $GITHUB_ENV
 
-      - name: Sign Release (v2 only)
-        id: sign_app
-        if: ${{ env.SIGNING_KEY != '' }}
-        continue-on-error: true
-        env:
-          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-          BUILD_TOOLS_VERSION: ${{ env.BUILD_TOOL_VERSION }}
-          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          echo "$SIGNING_KEY" | base64 -d > "$RUNNER_TEMP/apatch-signing.jks"
-          export KEYSTORE_FILE="$RUNNER_TEMP/apatch-signing.jks"
-          SIGNED=$(bash .github/scripts/sign_v2_only.sh app/build/outputs/apk/release | tail -n 1)
-          echo "signedReleaseFile=$SIGNED" >> "$GITHUB_OUTPUT"
-          echo "signedReleaseFile0=$SIGNED" >> "$GITHUB_OUTPUT"
-          echo "signedReleaseFiles=$SIGNED" >> "$GITHUB_OUTPUT"
-          echo "nofSignedReleaseFiles=1" >> "$GITHUB_OUTPUT"
-
-      - name: Sign Debug APK (v2 only)
-        id: sign_debug_app
-        if: ${{ env.SIGNING_KEY != '' }}
-        continue-on-error: true
-        env:
-          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-          BUILD_TOOLS_VERSION: ${{ env.BUILD_TOOL_VERSION }}
-          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          echo "$SIGNING_KEY" | base64 -d > "$RUNNER_TEMP/apatch-signing.jks"
-          export KEYSTORE_FILE="$RUNNER_TEMP/apatch-signing.jks"
-          SIGNED=$(bash .github/scripts/sign_v2_only.sh app/build/outputs/apk/debug | tail -n 1)
-          echo "signedReleaseFile=$SIGNED" >> "$GITHUB_OUTPUT"
-          echo "signedReleaseFile0=$SIGNED" >> "$GITHUB_OUTPUT"
-          echo "signedReleaseFiles=$SIGNED" >> "$GITHUB_OUTPUT"
-          echo "nofSignedReleaseFiles=1" >> "$GITHUB_OUTPUT"
-
-      - name: Upload mappings
-        uses: actions/upload-artifact@v7
-        with:
-          name: "mappings"
-          path: "app/build/outputs/mapping/release/"
-
       - name: Upload build artifact1
-        env:
-          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-        if: ${{ env.SIGNING_KEY != '' }}
         uses: actions/upload-artifact@v7
         with:
-          name: APatch-Release
+          name: KPM-Manager-Release
           path: |
-            ${{ steps.sign_app.outputs.signedReleaseFile }}
+            app/build/outputs/apk/release/*.apk
 
       - name: Upload build artifact2
-        env:
-          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-        if: ${{ env.SIGNING_KEY != '' }}
         uses: actions/upload-artifact@v7
         with:
-          name: APatch-Debug
+          name: KPM-Manager-Debug
           path: |
-            ${{ steps.sign_debug_app.outputs.signedReleaseFile }}
-
-      - name: Post to channel
-        if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.ref_type != 'tag' }}
-        env:
-          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
-          COMMIT_URL: ${{ github.event.head_commit.url }}
-          COMMIT_ID: ${{ github.event.head_commit.id }}
-        run: |
-          if [ -n "${BOT_TOKEN}" ]; then
-            CHANNELS=(-1002058433411 -1001910818234 -1002312454396)
-            RELEASE_APK="${{ steps.sign_app.outputs.signedReleaseFile }}"
-            DEBUG_APK="${{ steps.sign_debug_app.outputs.signedReleaseFile }}"
-          
-            for CHANNEL in "${CHANNELS[@]}"; do
-              URL=$(python3 .github/scripts/telegram_url.py $CHANNEL)
-              if [ -f "$RELEASE_APK" ] && [ -f "$DEBUG_APK" ]; then
-                curl -v "$URL" -F "Release1=@$RELEASE_APK" -F "Release2=@$DEBUG_APK"
-              fi
-            done
-          fi
+            app/build/outputs/apk/debug/*.apk
 
       - name: Release apk
-        env:
-          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-        if: ${{ env.SIGNING_KEY != '' && github.ref_type == 'tag' }}
+        if: ${{ github.ref_type == 'tag' }}
         continue-on-error: true
         uses: ncipollo/release-action@v1
         with:
           token: ${{ github.token }}
           tag: ${{ steps.parse_version.outputs.VERSION }}
-          artifacts: ${{steps.sign_app.outputs.signedReleaseFile}}
+          artifacts: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
           generateReleaseNotes: true
           makeLatest: true
           replacesArtifacts: true

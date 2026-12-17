@@ -5,7 +5,6 @@ plugins {
 }
 
 // app/src/main/cpp/version is the single source of the KernelPatch version;
-// apd/build.rs derives its copy from it as well.
 project.ext.set("kernelPatchVersion", getKernelPatchVersion())
 
 extra.set("androidMinSdkVersion", 26)

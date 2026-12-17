@@ -1,27 +1,28 @@
 package me.bmax.apatch.ui.page.home
 
-import androidx.compose.runtime.Immutable
+import android.os.Build
 import me.bmax.apatch.APApplication
-import me.bmax.apatch.util.LatestVersionInfo
+import me.bmax.apatch.util.Version
+import me.bmax.apatch.util.getAbiInfo
+import me.bmax.apatch.util.getDeviceInfo
+import me.bmax.apatch.util.getKernelVersion
+import me.bmax.apatch.util.getSystemVersion
+import me.bmax.apatch.util.isABDevice
 
-@Immutable
 data class HomeUiState(
-    val deviceInfo: String = "",
-    val kernelVersion: String = "",
-    val androidVersion: String = "",
-    val fingerprint: String = "",
-    val selinux: String = "",
-    val suPath: String = "",
-
-    val apmCount: Int = 0,
+    val kpState: APApplication.State = APApplication.State.CHECKING_ROOT,
+    val kpVersion: String = "",
+    val kpBuildTime: String = "",
     val kpmCount: Int = 0,
-    val suCount: Int = 0,
-
-    val isCheckingUpdate: Boolean = false,
-    val newVersionInfo: LatestVersionInfo? = null,
-
-    val isJailbreak: Boolean = false,
-
-    val kpState: APApplication.State = APApplication.State.UNKNOWN_STATE,
-    val apState: APApplication.State = APApplication.State.UNKNOWN_STATE,
+    val managerVersion: String = run {
+        val (name, code) = Version.getManagerVersion()
+        "$name ($code)"
+    },
+    val deviceInfo: String = getDeviceInfo(),
+    val kernelVersion: String = getKernelVersion(),
+    val androidVersion: String = getSystemVersion(),
+    val fingerprint: String = Build.FINGERPRINT,
+    val abi: String = getAbiInfo(),
+    val isAbDevice: Boolean = isABDevice(),
+    val isRefreshing: Boolean = false,
 )

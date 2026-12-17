@@ -245,64 +245,6 @@ jlong nativeRevokeSu(JNIEnv *env, jobject /* this */, jstring super_key_jstr, ji
     return sc_su_revoke_uid(super_key.get(), (uid_t) uid);
 }
 
-jstring nativeSuPath(JNIEnv *env, jobject /* this */, jstring super_key_jstr) {
-    ensureSuperKeyNonNull(super_key_jstr);
-
-    const auto super_key = JUTFString(env, super_key_jstr);
-    char buf[SU_PATH_MAX_LEN] = { '\0' };
-    long rc = sc_su_get_path(super_key.get(), buf, sizeof(buf));
-    if (rc < 0) [[unlikely]] {
-        LOGE("nativeSuPath error: %ld", rc);
-    }
-
-    return env->NewStringUTF(buf);
-}
-
-jboolean nativeResetSuPath(JNIEnv *env, jobject /* this */, jstring super_key_jstr, jstring su_path_jstr) {
-    ensureSuperKeyNonNull(super_key_jstr);
-
-    const auto super_key = JUTFString(env, super_key_jstr);
-    const auto su_path = JUTFString(env, su_path_jstr);
-
-    return sc_su_reset_path(super_key.get(), su_path.get()) == 0;
-}
-
-void nativeForkDontCareAndExecApd(JNIEnv *env, jclass /* this */, jstring apd_path_jstr, jstring module_path_jstr, jstring pkg_jstr) {
-    const auto apd_path = JUTFString(env, apd_path_jstr);
-    const auto module_path = JUTFString(env, module_path_jstr);
-    const auto pkg = JUTFString(env, pkg_jstr);
-
-    int pid = fork();
-    if (pid < 0) {
-        LOGE("fork");
-        return;
-    } else if (pid > 0) {
-        int status = 0;
-        if (TEMP_FAILURE_RETRY(waitpid(pid, &status, 0)) < 0) {
-            LOGE("waitpid");
-        }
-        return;
-    }
-
-    if (setuid(0) != 0) {
-        LOGE("setuid");
-        _exit(1);
-    }
-
-    pid = fork();
-    if (pid < 0) {
-        LOGE("fork 2");
-        _exit(1);
-    } else if (pid > 0) {
-        _exit(0);
-    }
-
-    execl(apd_path.get(), "apd", "late-load", "--magica", "5555", "--module", module_path.get(),
-          "--package-name", pkg.get(), (char *)nullptr);
-    LOGE("exec magica");
-    _exit(1);
-}
-
 JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void * /*reserved*/) {
     LOGI("Enter OnLoad");
 
@@ -335,26 +277,12 @@ JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void * /*reserved*/) {
         {"nativeKernelPatchModuleInfo", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", reinterpret_cast<void *>(&nativeKernelPatchModuleInfo)},
         {"nativeGrantSu", "(Ljava/lang/String;IILjava/lang/String;)J", reinterpret_cast<void *>(&nativeGrantSu)},
         {"nativeRevokeSu", "(Ljava/lang/String;I)J", reinterpret_cast<void *>(&nativeRevokeSu)},
-        {"nativeSuPath", "(Ljava/lang/String;)Ljava/lang/String;", reinterpret_cast<void *>(&nativeSuPath)},
-        {"nativeResetSuPath", "(Ljava/lang/String;Ljava/lang/String;)Z", reinterpret_cast<void *>(&nativeResetSuPath)},
         {"nativeControlFeature", "(Ljava/lang/String;Ljava/lang/String;I)J", reinterpret_cast<void *>(&nativeControlFeature)},
     };
 
     if (JNI_RegisterNatives(env, clazz, gMethods, sizeof(gMethods) / sizeof(gMethods[0])) < 0) [[unlikely]] {
         LOGE("Failed to register native methods");
         return JNI_FALSE;
-    }
-
-    auto magicaClazz = JNI_FindClass(env, "me/bmax/apatch/magica/AppZygotePreload");
-    if (magicaClazz.get() != nullptr) {
-        const static JNINativeMethod magicaMethods[] = {
-            {"forkDontCareAndExecApd", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", reinterpret_cast<void *>(&nativeForkDontCareAndExecApd)},
-        };
-        if (JNI_RegisterNatives(env, magicaClazz, magicaMethods, sizeof(magicaMethods) / sizeof(magicaMethods[0])) < 0) [[unlikely]] {
-            LOGE("Failed to register magica native methods");
-        }
-    } else {
-        LOGE("Failed to find AppZygotePreload class");
     }
 
     LOGI("JNI_OnLoad Done!");

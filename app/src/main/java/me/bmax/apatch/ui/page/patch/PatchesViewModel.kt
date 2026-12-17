@@ -1,6 +1,9 @@
 package me.bmax.apatch.ui.page.patch
 
 import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -12,103 +15,159 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import me.bmax.apatch.APApplication
 import me.bmax.apatch.ui.page.kpm.KPModel
 import me.bmax.apatch.ui.page.patch.utils.PatchEngine
 import me.bmax.apatch.ui.page.patch.utils.checkSuperKeyValidation
-import me.bmax.apatch.util.LogBuffer
-import me.bmax.apatch.util.copyAndCloseOut
-import me.bmax.apatch.util.createRootShell
-import me.bmax.apatch.util.inputStream
-import me.bmax.apatch.util.isJailbreakMode
-
-private const val TAG = "PatchViewModel"
+import me.bmax.apatch.ui.page.patch.utils.generateRandomSuperKey
+import me.bmax.apatch.ui.page.patch.utils.sanitizeSuperKeyInput
 
 class PatchesViewModel : ViewModel() {
     private val _uiState = MutableStateFlow(PatchUiState())
     val uiState: StateFlow<PatchUiState> = _uiState.asStateFlow()
 
-    private val actionMutex = Mutex()
-    private val errorBuilder = StringBuilder()
-
-    private var entryMode = PatchMode.PATCH_ONLY
-    private var prepared = false
+    /** Synchronous Compose state for the SuperKey TextField to avoid async StateFlow IME glitches. */
+    var superKeyInput by mutableStateOf("")
+        private set
 
     private val _log = MutableStateFlow("")
     val log: StateFlow<String> = _log.asStateFlow()
 
-    private val logBuffer = LogBuffer(scope = viewModelScope, intervalMs = 0) { _log.value = it }
+    private val actionMutex = Mutex()
+    private val logBuilder = StringBuilder()
 
     private val patchEngine by lazy {
         PatchEngine(
-            shell = createRootShell(),
-            onLog = { logMsg -> logBuffer.append(logMsg) },
-            onError = { errMsg ->
-                errorBuilder.append(errMsg)
-                _uiState.update { it.copy(error = errorBuilder.toString()) }
+            onLog = { line ->
+                synchronized(logBuilder) {
+                    if (logBuilder.isNotEmpty()) logBuilder.append('\n')
+                    logBuilder.append(line)
+                    _log.value = logBuilder.toString()
+                }
             },
-            onStateUpdate = { updateBlock -> _uiState.update(updateBlock) }
+            onError = { errMsg ->
+                _uiState.update { state ->
+                    val combined = if (state.error.isBlank()) errMsg else "${state.error}\n$errMsg"
+                    state.copy(error = combined)
+                }
+            },
+            onStateUpdate = { updateBlock ->
+                val prevKey = _uiState.value.superkey
+                _uiState.update(updateBlock)
+                val newKey = _uiState.value.superkey
+                if (newKey != prevKey) {
+                    viewModelScope.launch(Dispatchers.Main.immediate) {
+                        superKeyInput = newKey
+                    }
+                }
+            }
         )
     }
 
-    fun prepare(mode: PatchMode) {
-        entryMode = mode
+    private var activeMode: PatchMode? = null
+
+    fun initMode(mode: PatchMode) {
+        if (activeMode == mode && patchEngine.isPrepared) return
+        activeMode = mode
         viewModelScope.launch(Dispatchers.IO) {
             actionMutex.withLock {
-                errorBuilder.clear()
-                _uiState.update { it.copy(error = "") }
-                ensurePrepared()
+                synchronized(logBuilder) { logBuilder.clear() }
+                _log.value = ""
+                val initialKey = APApplication.superKey.takeIf { checkSuperKeyValidation(it) }.orEmpty()
+                withContext(Dispatchers.Main.immediate) {
+                    superKeyInput = initialKey
+                }
+                _uiState.value = PatchUiState(
+                    mode = mode,
+                    isRunning = true,
+                    superkey = initialKey,
+                )
+                try {
+                    patchEngine.prepareEnv()
+                    if (mode == PatchMode.PATCH_AND_INSTALL || mode == PatchMode.INSTALL_TO_NEXT_SLOT) {
+                        patchEngine.extractAndParseBootimg(mode, initialKey)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _uiState.update { it.copy(error = e.message ?: "Initialization failed") }
+                } finally {
+                    _uiState.update { it.copy(isRunning = false) }
+                }
             }
         }
     }
 
-    private suspend fun ensurePrepared(): Boolean {
-        if (isJailbreakMode()) {
-            _uiState.update { it.copy(isRunning = false, jailbreakBlocked = true) }
-            return false
-        }
-        if (prepared) {
-            _uiState.update { it.copy(jailbreakBlocked = false) }
-            return true
-        }
-        _uiState.update { it.copy(isRunning = true, error = "", jailbreakBlocked = false) }
-        return try {
-            patchEngine.prepareEnv()
-            if (entryMode != PatchMode.UNPATCH) {
-                patchEngine.parseKpimg()
+    fun selectKpimg(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            actionMutex.withLock {
+                _uiState.update { it.copy(isRunning = true, error = "") }
+                try {
+                    if (!patchEngine.isPrepared) patchEngine.prepareEnv()
+                    patchEngine.selectAndParseKpimg(uri)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _uiState.update {
+                        it.copy(
+                            kpimgSelected = false,
+                            kpimgName = "",
+                            kpimgInfo = KPModel.KPImgInfo(),
+                            error = e.message ?: "Failed to load kpimg"
+                        )
+                    }
+                } finally {
+                    _uiState.update { it.copy(isRunning = false) }
+                }
             }
-            if (entryMode in listOf(PatchMode.PATCH_AND_INSTALL, PatchMode.UNPATCH, PatchMode.INSTALL_TO_NEXT_SLOT)) {
-                patchEngine.extractAndParseBootimg(entryMode, _uiState.value.superkey)
-            }
-            prepared = true
-            true
-        } catch (e: Exception) {
-            _uiState.update { it.copy(error = "Initialization failed: ${e.message}") }
-            false
-        } finally {
-            _uiState.update { it.copy(isRunning = false) }
         }
     }
 
-    fun copyAndParseBootimg(uri: Uri) {
+    fun selectBootimg(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             actionMutex.withLock {
-                errorBuilder.clear()
-                if (!ensurePrepared()) return@withLock
                 _uiState.update {
                     it.copy(
                         isRunning = true,
                         error = "",
-                        kimgInfo = KPModel.KImgInfo("", false),
+                        kimgInfo = KPModel.KImgInfo(),
                         existedExtras = emptyList()
                     )
                 }
                 try {
-                    uri.inputStream().buffered().use { src ->
-                        src.copyAndCloseOut(patchEngine.srcBoot.newOutputStream())
-                    }
-                    patchEngine.parseBootimg(patchEngine.srcBoot.path, _uiState.value.superkey)
+                    if (!patchEngine.isPrepared) patchEngine.prepareEnv()
+                    patchEngine.copyAndParseBootimg(uri, _uiState.value.superkey)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
-                    _uiState.update { it.copy(error = "Copy error: ${e.message}") }
+                    _uiState.update { it.copy(error = e.message ?: "Failed to load boot.img") }
+                } finally {
+                    _uiState.update { it.copy(isRunning = false) }
+                }
+            }
+        }
+    }
+
+    fun extractRootBootimg() {
+        val mode = _uiState.value.mode
+        viewModelScope.launch(Dispatchers.IO) {
+            actionMutex.withLock {
+                _uiState.update {
+                    it.copy(
+                        isRunning = true,
+                        error = "",
+                        kimgInfo = KPModel.KImgInfo(),
+                        existedExtras = emptyList()
+                    )
+                }
+                try {
+                    if (!patchEngine.isPrepared) patchEngine.prepareEnv()
+                    patchEngine.extractAndParseBootimg(mode, _uiState.value.superkey)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _uiState.update { it.copy(error = e.message ?: "Failed to obtain boot.img via root") }
                 } finally {
                     _uiState.update { it.copy(isRunning = false) }
                 }
@@ -119,11 +178,14 @@ class PatchesViewModel : ViewModel() {
     fun embedKPM(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             actionMutex.withLock {
-                errorBuilder.clear()
-                if (!ensurePrepared()) return@withLock
                 _uiState.update { it.copy(isRunning = true, error = "") }
                 try {
+                    if (!patchEngine.isPrepared) patchEngine.prepareEnv()
                     patchEngine.embedKPM(uri)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _uiState.update { it.copy(error = e.message ?: "Failed to embed KPM") }
                 } finally {
                     _uiState.update { it.copy(isRunning = false) }
                 }
@@ -131,57 +193,16 @@ class PatchesViewModel : ViewModel() {
         }
     }
 
-    fun doUnpatch() {
-        viewModelScope.launch(Dispatchers.IO) {
-            actionMutex.withLock {
-                errorBuilder.clear()
-                if (!ensurePrepared()) return@withLock
-                logBuffer.clear()
-                _uiState.update { it.copy(isPatching = true) }
-                try {
-                    patchEngine.doUnpatch(_uiState.value.bootDev)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    logBuffer.append("Unpatch error: ${e.message}\n")
-                    _uiState.update { it.copy(error = "Unpatch error: ${e.message}") }
-                } finally {
-                    logBuffer.flush()
-                    _uiState.update { it.copy(isPatching = false, isPatchDone = true) }
-                }
-            }
-        }
+    fun setSuperKey(rawKey: String) {
+        val clean = sanitizeSuperKeyInput(rawKey)
+        superKeyInput = clean
+        _uiState.update { it.copy(superkey = clean) }
     }
 
-    fun doPatch(mode: PatchMode, useKey: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) {
-            actionMutex.withLock {
-                errorBuilder.clear()
-                if (!ensurePrepared()) return@withLock
-                logBuffer.clear()
-                _uiState.update { it.copy(isPatching = true) }
-                try {
-                    patchEngine.doPatch(_uiState.value, mode, useKey)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    logBuffer.append("Patch error: ${e.message}\n")
-                    _uiState.update { it.copy(error = "Patch error: ${e.message}") }
-                } finally {
-                    logBuffer.flush()
-                    _uiState.update { it.copy(isPatching = false, isPatchDone = true) }
-                }
-            }
-        }
-    }
-
-    fun setSuperKey(key: String) {
-        val isValid = checkSuperKeyValidation(key)
-        _uiState.update {
-            it.copy(
-                superkey = if (isValid) key else ""
-            )
-        }
+    fun randomizeSuperKey() {
+        val generated = generateRandomSuperKey()
+        superKeyInput = generated
+        _uiState.update { it.copy(superkey = generated) }
     }
 
     fun removeExistedExtra(extra: KPModel.IExtraInfo) {
@@ -189,11 +210,45 @@ class PatchesViewModel : ViewModel() {
     }
 
     fun removeNewExtra(index: Int) {
-        _uiState.update {
-            it.copy(
-                newExtras = it.newExtras.toMutableList().apply { removeAt(index) },
-                newExtrasFileName = it.newExtrasFileName.toMutableList().apply { removeAt(index) }
+        _uiState.update { state ->
+            if (index !in state.newExtras.indices) return@update state
+            state.copy(
+                newExtras = state.newExtras.toMutableList().apply { removeAt(index) },
+                newExtrasFileName = state.newExtrasFileName.toMutableList().apply { removeAt(index) }
             )
+        }
+    }
+
+    fun startPatch() {
+        val snapshot = _uiState.value
+        viewModelScope.launch(Dispatchers.IO) {
+            actionMutex.withLock {
+                synchronized(logBuilder) { logBuilder.clear() }
+                _log.value = ""
+                _uiState.update {
+                    it.copy(
+                        isPatching = true,
+                        isPatchDone = false,
+                        outputPath = "",
+                        error = ""
+                    )
+                }
+                try {
+                    patchEngine.doPatch(snapshot, snapshot.mode)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val msg = e.message ?: "Patch failed"
+                    synchronized(logBuilder) {
+                        if (logBuilder.isNotEmpty()) logBuilder.append('\n')
+                        logBuilder.append("Error: ").append(msg)
+                        _log.value = logBuilder.toString()
+                    }
+                    _uiState.update { it.copy(error = msg) }
+                } finally {
+                    _uiState.update { it.copy(isPatching = false, isPatchDone = true) }
+                }
+            }
         }
     }
 }

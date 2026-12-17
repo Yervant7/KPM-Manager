@@ -7,7 +7,6 @@ import java.net.URI
 plugins {
     alias(libs.plugins.agp.app)
     alias(libs.plugins.kotlin.compose.compiler)
-    alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.lsplugin.apksign)
     alias(libs.plugins.lsplugin.resopt)
     id("kotlin-parcelize")
@@ -22,13 +21,6 @@ val managerVersionCode: Int = rootProject.extra["managerVersionCode"] as Int
 val managerVersionName: String = rootProject.extra["managerVersionName"] as String
 val branchName: String = rootProject.extra["branchName"] as String
 val kernelPatchVersion: String = rootProject.extra["kernelPatchVersion"] as String
-
-apksign {
-    storeFileProperty = "KEYSTORE_FILE"
-    storePasswordProperty = "KEYSTORE_PASSWORD"
-    keyAliasProperty = "KEY_ALIAS"
-    keyPasswordProperty = "KEY_PASSWORD"
-}
 
 val ccache = System.getenv("PATH")?.split(File.pathSeparator)
     ?.map { File(it, "ccache") }?.firstOrNull { it.exists() }?.absolutePath
@@ -104,6 +96,7 @@ android {
     }
 
     defaultConfig {
+        applicationId = "yervant.kpm.manager"
         minSdk = androidMinSdkVersion
         targetSdk = androidTargetSdkVersion
         versionCode = managerVersionCode
@@ -118,7 +111,7 @@ android {
             }
         }
         buildConfigField("String", "buildKPV", "\"$kernelPatchVersion\"")
-        base.archivesName = "APatch_${managerVersionCode}_${managerVersionName}_${branchName}"
+        base.archivesName = "KPM-Manager_${managerVersionCode}_${managerVersionName}"
     }
 
     compileOptions {
@@ -132,8 +125,6 @@ android {
         }
         resources {
             excludes += "**"
-            merges += "META-INF/com/google/android/**"
-            merges += "org/commonmark/internal/util/entities.properties"
         }
     }
 
@@ -142,10 +133,6 @@ android {
             version = "3.28.0+"
             path("src/main/cpp/CMakeLists.txt")
         }
-    }
-
-    androidResources {
-        generateLocaleConfig = true
     }
 
     compileSdk = androidCompileSdkVersion
@@ -161,6 +148,60 @@ android {
         jniLibs.directories += "libs"
     }
 }
+
+fun downloadFileRetry(srcUrl: String, destFile: File, maxRetries: Int = 5) {
+    destFile.parentFile?.mkdirs()
+    val tmpFile = File("${destFile.absolutePath}.tmp")
+    for (attempt in 1..maxRetries) {
+        try {
+            val conn = URI(srcUrl).toURL().openConnection() as java.net.HttpURLConnection
+            conn.connectTimeout = 30_000
+            conn.readTimeout = 60_000
+            conn.instanceFollowRedirects = true
+            conn.inputStream.use { input ->
+                tmpFile.outputStream().use { output -> input.copyTo(output) }
+            }
+            if (!tmpFile.renameTo(destFile)) {
+                tmpFile.copyTo(destFile, overwrite = true)
+                tmpFile.delete()
+            }
+            return
+        } catch (e: Exception) {
+            tmpFile.delete()
+            if (attempt == maxRetries) throw e
+            println(" - Attempt $attempt failed for $srcUrl (${e.message}), retrying...")
+            Thread.sleep(2000L * attempt)
+        }
+    }
+}
+
+fun registerDownloadTask(
+    taskName: String,
+    srcUrl: String,
+    destPath: String,
+    project: Project
+) {
+    project.tasks.register(taskName) {
+        val destFile = File(destPath)
+        doLast {
+            if (!destFile.exists()) {
+                println(" - Downloading $srcUrl to ${destFile.absolutePath}")
+                downloadFileRetry(srcUrl, destFile)
+            } else {
+                println(" - ${destFile.name} already present.")
+            }
+        }
+    }
+}
+
+registerDownloadTask(
+    taskName = "downloadKptools",
+    srcUrl = "https://github.com/bmax121/KernelPatch/releases/download/$kernelPatchVersion/kptools-android",
+    destPath = "${project.projectDir}/libs/arm64-v8a/libkptools.so",
+    project = project
+)
+
+tasks.getByName("preBuild").dependsOn("downloadKptools")
 
 // https://stackoverflow.com/a/77745844
 tasks.withType<PackageApplication> {
@@ -180,223 +221,27 @@ kotlin {
     }
 }
 
-fun registerDownloadTask(
-    taskName: String, srcUrl: String, destPath: String, project: Project
-) {
-    project.tasks.register(taskName) {
-        val destFile = File(destPath)
-
-        doLast {
-            if (!destFile.exists() || isFileUpdated(srcUrl, destFile)) {
-                println(" - Downloading $srcUrl to ${destFile.absolutePath}")
-                downloadFileRetry(srcUrl, destFile)
-                println(" - Download completed.")
-            } else {
-                println(" - File is up-to-date, skipping download.")
-            }
-        }
-    }
-}
-
-fun isFileUpdated(url: String, localFile: File): Boolean {
-    return runCatching {
-        val connection = URI.create(url).toURL().openConnection()
-        connection.connectTimeout = 15000
-        connection.readTimeout = 30000
-        connection.setRequestProperty("User-Agent", "APatch-Gradle-Build")
-        if (connection is java.net.HttpURLConnection) {
-            connection.requestMethod = "HEAD"
-        }
-        val remoteLastModified = connection.getHeaderFieldDate("Last-Modified", 0L)
-        remoteLastModified > localFile.lastModified()
-    }.getOrElse { e ->
-        println(" - Update check failed for $url (${e.message}), keeping existing local file.")
-        false
-    }
-}
-
-fun downloadFile(url: String, destFile: File) = downloadFileRetry(url, destFile)
-
-/** Download with connect/read timeouts and retries (robust against flaky networks). */
-fun downloadFileRetry(url: String, destFile: File, maxRetries: Int = 6) {
-    destFile.parentFile?.mkdirs()
-    val tmpFile = File(destFile.parentFile, "${destFile.name}.tmp")
-    var attempt = 0
-    while (true) {
-        try {
-            val conn = URI.create(url).toURL().openConnection()
-            conn.connectTimeout = 15000
-            conn.readTimeout = 60000
-            conn.setRequestProperty("User-Agent", "APatch-Gradle-Build")
-            conn.getInputStream().use { input ->
-                tmpFile.outputStream().use { output ->
-                    input.copyTo(output)
-                }
-            }
-            if (destFile.exists()) {
-                destFile.delete()
-            }
-            if (!tmpFile.renameTo(destFile)) {
-                tmpFile.copyTo(destFile, overwrite = true)
-                tmpFile.delete()
-            }
-            return
-        } catch (e: Exception) {
-            tmpFile.delete()
-            attempt++
-            if (attempt >= maxRetries) throw e
-            println(" - download attempt $attempt/$maxRetries failed for $url: ${e.message}")
-            Thread.sleep(2000L * attempt)
-        }
-    }
-}
-
-registerDownloadTask(
-    taskName = "downloadKpimg",
-    srcUrl = "https://github.com/bmax121/KernelPatch/releases/download/$kernelPatchVersion/kpimg-android",
-    destPath = "${project.projectDir}/src/main/assets/kpimg",
-    project = project
-)
-
-registerDownloadTask(
-    taskName = "downloadKptools",
-    srcUrl = "https://github.com/bmax121/KernelPatch/releases/download/$kernelPatchVersion/kptools-android",
-    destPath = "${project.projectDir}/libs/arm64-v8a/libkptools.so",
-    project = project
-)
-
-// Compat kp version less than 0.10.7
-// TODO: Remove in future
-registerDownloadTask(
-    taskName = "downloadCompatKpatch",
-    srcUrl = "https://github.com/bmax121/KernelPatch/releases/download/0.10.7/kpatch-android",
-    destPath = "${project.projectDir}/libs/arm64-v8a/libkpatch.so",
-    project = project
-)
-
-// Jailbreak mode: download KernelPatch ko for every supported kernel KMI and
-// package them into the APK assets so the app can load the matching one.
-val jailbreakKmis = listOf(
-    "android12-5.10", "android13-5.10", "android13-5.15",
-    "android14-5.15", "android14-6.1", "android15-6.6", "android16-6.12", "android17-6.18",
-)
-
-tasks.register("downloadJailbreakKo") {
-    doLast {
-        val assetsDir = File("${project.projectDir}/src/main/assets")
-        assetsDir.mkdirs()
-        jailbreakKmis.forEach { kmi ->
-            val srcUrl =
-                "https://github.com/bmax121/KernelPatch/releases/download/$kernelPatchVersion/${kmi}_kernelpatch.ko"
-            val destFile = File(assetsDir, "${kmi}_kernelpatch.ko")
-            if (!destFile.exists()) {
-                println(" - Downloading $srcUrl to ${destFile.absolutePath}")
-                downloadFileRetry(srcUrl, destFile)
-            } else {
-                println(" - $kmi kernelpatch.ko already present.")
-            }
-        }
-    }
-}
-
-tasks.register<Copy>("mergeScripts") {
-    into("${project.projectDir}/src/main/resources/META-INF/com/google/android")
-    from(rootProject.file("${project.rootDir}/scripts/update_binary.sh")) {
-        rename { "update-binary" }
-    }
-    from(rootProject.file("${project.rootDir}/scripts/update_script.sh")) {
-        rename { "updater-script" }
-    }
-}
-
-tasks.getByName("preBuild").dependsOn(
-    "downloadKpimg",
-    "downloadKptools",
-    "downloadCompatKpatch",
-    "downloadJailbreakKo",
-    "mergeScripts",
-)
-
-// https://github.com/bbqsrc/cargo-ndk
-// cargo ndk -t arm64-v8a build --release
-tasks.register<Exec>("cargoBuild") {
-    executable("cargo")
-    args("ndk", "-t", "arm64-v8a", "build", "--release")
-    workingDir("${project.rootDir}/apd")
-}
-
-tasks.register<Copy>("buildApd") {
-    dependsOn("cargoBuild")
-    from("${project.rootDir}/apd/target/aarch64-linux-android/release/apd")
-    into("${project.projectDir}/libs/arm64-v8a")
-    rename("apd", "libapd.so")
-}
-
-tasks.configureEach {
-    if (name == "mergeDebugJniLibFolders" || name == "mergeReleaseJniLibFolders") {
-        dependsOn("buildApd")
-    }
-}
-
-tasks.register<Exec>("cargoClean") {
-    executable("cargo")
-    args("clean")
-    workingDir("${project.rootDir}/apd")
-}
-
-tasks.register<Delete>("apdClean") {
-    dependsOn("cargoClean")
-    delete(file("${project.projectDir}/libs/arm64-v8a/libapd.so"))
-}
-
-tasks.clean {
-    dependsOn("apdClean")
-}
-
 dependencies {
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.activity.compose)
-    implementation(libs.androidx.core.splashscreen)
-    implementation(libs.androidx.webkit)
 
     implementation(platform(libs.androidx.compose.bom))
-    implementation(libs.androidx.compose.material.icons.extended)
+    implementation(libs.androidx.compose.material.icons.core)
     implementation(libs.androidx.compose.ui)
-    implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.runtime.livedata)
-
-    debugImplementation(libs.androidx.compose.ui.test.manifest)
-    debugImplementation(libs.androidx.compose.ui.tooling)
 
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
 
-    implementation(libs.androidx.navigation.compose)
     implementation(libs.miuix.ui)
     implementation(libs.miuix.blur)
     implementation(libs.miuix.icons)
-    implementation(libs.miuix.preference)
-    implementation(libs.commons.compress)
-    implementation(libs.xz)
 
     implementation(libs.com.github.topjohnwu.libsu.core)
     implementation(libs.com.github.topjohnwu.libsu.service)
-    implementation(libs.com.github.topjohnwu.libsu.nio)
-    implementation(libs.com.github.topjohnwu.libsu.io)
-
-    implementation(libs.dev.rikka.rikkax.parcelablelist)
-
-    implementation(libs.io.coil.kt.coil3.coil.compose)
-    implementation(libs.appiconloader)
 
     implementation(libs.kotlinx.coroutines.core)
-
-    implementation(libs.okhttp)
-
-    implementation(libs.markdown)
-
-    implementation(libs.ini4j)
 
     compileOnly(libs.cxx)
 }

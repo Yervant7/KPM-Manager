@@ -1,41 +1,41 @@
 package me.bmax.apatch.util
 
 import android.os.Build
+import android.system.Os
 import android.util.Log
+import com.topjohnwu.superuser.Shell
 
-fun getSELinuxStatus(): String {
-    val shell = getRootShell()
-    val list = ArrayList<String>()
-    val result = shell.newJob().add("getenforce").to(list, list).exec()
-    val output = result.out.joinToString("\n").trim()
+private const val TAG = "DeviceInfoUtils"
 
-    return if (result.isSuccess) output
-    else if (output.endsWith("Permission denied")) "Enforcing"
-    else "Unknown"
+enum class RebootMode(val command: String) {
+    NORMAL("reboot"),
+    RECOVERY("reboot recovery"),
+    BOOTLOADER("reboot bootloader"),
+    DOWNLOAD("reboot download"),
+    EDL("reboot edl"),
 }
 
-private fun getSystemProperty(key: String): Boolean {
-    try {
+private fun getBooleanSystemProperty(key: String): Boolean {
+    return try {
         val c = Class.forName("android.os.SystemProperties")
-        val get = c.getMethod(
-            "getBoolean",
-            String::class.java,
-            Boolean::class.javaPrimitiveType
-        )
-        return get.invoke(c, key, false) as Boolean
+        val get = c.getMethod("getBoolean", String::class.java, Boolean::class.javaPrimitiveType)
+        get.invoke(c, key, false) as Boolean
     } catch (e: Exception) {
-        Log.e("APatch", "[DeviceUtils] Failed to get system property: ", e)
+        Log.w(TAG, "Failed to get system property $key", e)
+        false
     }
-    return false
 }
 
-// Check to see if device supports A/B (seamless) system updates
-fun isABDevice(): Boolean {
-    return getSystemProperty("ro.build.ab_update")
+fun isABDevice(): Boolean = getBooleanSystemProperty("ro.build.ab_update")
+
+fun getKernelVersion(): String {
+    val uname = Os.uname()
+    return "${uname.release} ${uname.version}".trim()
 }
 
 fun getSystemVersion(): String {
-    return "${Build.VERSION.RELEASE} ${if (Build.VERSION.PREVIEW_SDK_INT != 0) "Preview" else ""} (API ${Build.VERSION.SDK_INT})"
+    val preview = if (Build.VERSION.PREVIEW_SDK_INT != 0) " Preview" else ""
+    return "${Build.VERSION.RELEASE}$preview (API ${Build.VERSION.SDK_INT})"
 }
 
 fun getDeviceInfo(): String {
@@ -43,5 +43,11 @@ fun getDeviceInfo(): String {
     if (!Build.BRAND.equals(Build.MANUFACTURER, ignoreCase = true)) {
         manufacturer += " " + Build.BRAND.replaceFirstChar { it.uppercase() }
     }
-    return "$manufacturer ${Build.MODEL} "
+    return "$manufacturer ${Build.MODEL}".trim()
+}
+
+fun getAbiInfo(): String = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
+
+fun rebootDevice(mode: RebootMode = RebootMode.NORMAL) {
+    Shell.cmd(mode.command).submit()
 }

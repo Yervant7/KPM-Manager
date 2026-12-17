@@ -30,18 +30,11 @@
 -keep class me.bmax.apatch.Natives {
     native <methods>;
 }
--keep class me.bmax.apatch.magica.AppZygotePreload {
-    native <methods>;
-}
+-keep class me.bmax.apatch.Natives$KPMCtlRes { *; }
+-keep class * extends com.topjohnwu.superuser.ipc.RootService { *; }
 
 -repackageclasses
 -allowaccessmodification
 -overloadaggressively
 -renamesourcefileattribute SourceFile
 
-# APatchCli.refresh() resets libsu's MainShell singleton fields via reflection.
--keepclassmembers class com.topjohnwu.superuser.internal.MainShell {
-    private static com.topjohnwu.superuser.internal.ShellImpl[] mainShell;
-    private static boolean isInitMain;
-    private static com.topjohnwu.superuser.internal.BuilderImpl mainBuilder;
-}
